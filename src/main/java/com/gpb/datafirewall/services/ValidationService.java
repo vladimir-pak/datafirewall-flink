@@ -252,10 +252,13 @@ public final class ValidationService {
                             referencedFieldsForLog(rule, logicalField)
                     );
                 } catch (Exception ex) {
-
-                    throw new IllegalStateException(
-                            "Rule execution failed: rule=" + ruleName + " field=" + logicalField, ex);
-
+                    log.error(
+                            "Rule execution failed: rule={}; field={}; exc={}",
+                            ruleName,
+                            logicalField,
+                            ex
+                    );
+                    triggered = false;
                 }
 
                 String status = SUCCESS;
