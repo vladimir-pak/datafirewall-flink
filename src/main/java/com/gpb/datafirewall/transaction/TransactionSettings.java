@@ -87,7 +87,9 @@ public record TransactionSettings(
                 receiveTimeoutMs, 
                 auditConfig, 
                 subtaskIndex, 
-                parallelism
+                parallelism,
+                xFrom,
+                xServiceId
         );
     }
 }

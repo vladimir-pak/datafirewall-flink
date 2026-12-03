@@ -11,6 +11,8 @@ import com.gpb.datafirewall.transaction.TransactionalReply;
 import com.gpb.datafirewall.util.ReplyMetadataEnricher;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
 import javax.jms.BytesMessage;
@@ -30,29 +32,97 @@ import org.slf4j.LoggerFactory;
 /** RECEIVE and SEND are committed in one JMS transaction on one broker. */
 public final class ArtemisTransactionalBroker implements TransactionBroker {
     private static final Logger log = LoggerFactory.getLogger(ArtemisTransactionalBroker.class);
+    private static final DateTimeFormatter TIME = DateTimeFormatter
+            .ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
+            .withZone(ZoneOffset.UTC);
     private final ActiveMQConnectionFactory factory;
     private final BrokerConnectionAudit audit;
     private final String inQueue, outQueue;
+    private final String xFrom, xServiceId;
     private final long timeoutMs;
     private Connection connection;
     private Session session;
     private MessageConsumer consumer;
     private MessageProducer replyProducer;
 
-    public ArtemisTransactionalBroker(String url, String user, String password,
-                                      String inQueue, String outQueue, long timeoutMs) throws JMSException {
-        this(url, user, password, inQueue, outQueue, timeoutMs, null, -1, -1);
+    public ArtemisTransactionalBroker(
+            String url, 
+            String user, 
+            String password,
+            String inQueue, 
+            String outQueue, 
+            long timeoutMs) throws JMSException {
+
+        this(
+                url, 
+                user, 
+                password, 
+                inQueue, 
+                outQueue, 
+                timeoutMs, 
+                null, 
+                -1, 
+                -1, 
+                null, 
+                null
+        );
     }
 
-    public ArtemisTransactionalBroker(String url, String user, String password,
-                                      String inQueue, String outQueue, long timeoutMs,
-                                      AuditConfig auditConfig, int subtaskIndex, int parallelism) throws JMSException {
+    public ArtemisTransactionalBroker(
+            String url, 
+            String user, 
+            String password,
+            String inQueue, 
+            String outQueue, 
+            long timeoutMs,
+            AuditConfig auditConfig, 
+            int subtaskIndex, 
+            int parallelism) throws JMSException {
+        this(
+                url, 
+                user, 
+                password, 
+                inQueue, 
+                outQueue, 
+                timeoutMs,
+                auditConfig, 
+                subtaskIndex, 
+                parallelism, 
+                null, 
+                null
+        );
+    }
+
+    public ArtemisTransactionalBroker(
+            String url, 
+            String user, 
+            String password,
+            String inQueue, 
+            String outQueue, 
+            long timeoutMs,
+            AuditConfig auditConfig, 
+            int subtaskIndex, 
+            int parallelism,
+            String xFrom, 
+            String xServiceId) throws JMSException {
+
         factory = new ActiveMQConnectionFactory(url, user, password);
         this.inQueue = inQueue;
         this.outQueue = outQueue;
         this.timeoutMs = timeoutMs;
-        audit = BrokerConnectionAudit.artemis(auditConfig, subtaskIndex, parallelism,
-                url, inQueue, outQueue, user, timeoutMs);
+        this.xFrom = xFrom;
+        this.xServiceId = xServiceId;
+        audit = BrokerConnectionAudit.artemis(
+                auditConfig, 
+                subtaskIndex, 
+                parallelism,
+                url, 
+                inQueue, 
+                outQueue, 
+                user, 
+                timeoutMs
+        );
+        
         try {
             connect();
         } catch (JMSException error) {
@@ -87,7 +157,9 @@ public final class ArtemisTransactionalBroker implements TransactionBroker {
     }
 
     @Override
-    public TransactionalReply poll(Processor processor, Consumer<ProcessingResult> errorAudit) throws Exception {
+    public TransactionalReply poll(
+            Processor processor, 
+            Consumer<ProcessingResult> errorAudit) throws Exception {
         Message incoming;
         try {
             incoming = consumer.receive(timeoutMs);
@@ -110,8 +182,11 @@ public final class ArtemisTransactionalBroker implements TransactionBroker {
                 throw brokerFailure;
             } catch (Exception decodeFailure) {
                 // Do not acknowledge a message when its original QUERY cannot be recovered.
-                log.error("Unable to decode Artemis request, messageId={}; transaction will rollback",
-                        id, decodeFailure);
+                log.error(
+                        "Unable to decode Artemis request, messageId={}; transaction will rollback",
+                        id, 
+                        decodeFailure
+                );
                 throw decodeFailure;
             }
 
@@ -119,10 +194,14 @@ public final class ArtemisTransactionalBroker implements TransactionBroker {
             try {
                 response = processor.process(record);
                 if (response == null || response.reply() == null) {
-                    throw new IllegalStateException("Processor returned no Artemis reply");
+                    throw new IllegalStateException(
+                            "Processor returned no Artemis reply"
+                    );
                 }
                 if (!id.equals(response.reply().getJmsCorrelationId())) {
-                    throw new IllegalStateException("Reply correlation ID does not match JMS request " + id);
+                    throw new IllegalStateException(
+                            "Reply correlation ID does not match JMS request " + id
+                    );
                 }
                 ReplyMetadataEnricher.enrich(response, record, Instant.now());
             } catch (CancellationException | InterruptedException cancellation) {
@@ -134,18 +213,30 @@ public final class ArtemisTransactionalBroker implements TransactionBroker {
                 try {
                     errorResult = ProcessingErrorAudit.create(record, businessFailure);
                 } catch (Exception auditFailure) {
-                    log.error("Failed to prepare Artemis processing error audit, request={}", id, auditFailure);
+                    log.error(
+                            "Failed to prepare Artemis processing error audit, request={}", 
+                            id, 
+                            auditFailure
+                    );
                 }
 
                 commit();
                 committed = true;
-                log.warn("Artemis request {} committed without reply after processing error", id, businessFailure);
+                log.warn(
+                        "Artemis request {} committed without reply after processing error", 
+                        id, 
+                        businessFailure
+                );
 
                 if (errorResult != null && errorAudit != null) {
                     try {
                         errorAudit.accept(errorResult);
                     } catch (Exception auditFailure) {
-                        log.warn("Failed to enqueue Artemis processing error audit, request={}", id, auditFailure);
+                        log.warn(
+                                "Failed to enqueue Artemis processing error audit, request={}", 
+                                id, 
+                                auditFailure
+                        );
                     }
                 }
                 return null;
@@ -154,6 +245,22 @@ public final class ArtemisTransactionalBroker implements TransactionBroker {
             try {
                 TextMessage reply = session.createTextMessage(response.reply().getShortJson());
                 reply.setJMSCorrelationID(response.reply().getJmsCorrelationId());
+                if (xFrom != null) {
+                    reply.setStringProperty(
+                            "X_From", 
+                            xFrom
+                    );
+                }
+                if (xServiceId != null) {
+                    reply.setStringProperty(
+                            "X_ServiceID", 
+                            xServiceId
+                    );
+                }
+                reply.setStringProperty(
+                        "X_CreateDateTime", 
+                        TIME.format(Instant.now())
+                );
                 replyProducer.send(reply);
             } catch (JMSException brokerFailure) {
                 audit.sinkFailed(brokerFailure);
@@ -174,7 +281,9 @@ public final class ArtemisTransactionalBroker implements TransactionBroker {
         if (incoming instanceof BytesMessage bytes) {
             long length = bytes.getBodyLength();
             if (length > Integer.MAX_VALUE) {
-                throw new IllegalArgumentException("JMS message exceeds Java String limit");
+                throw new IllegalArgumentException(
+                        "JMS message exceeds Java String limit"
+                );
             }
             byte[] body = new byte[(int) length];
             bytes.reset();
@@ -211,8 +320,14 @@ public final class ArtemisTransactionalBroker implements TransactionBroker {
 
     @Override
     public void close() {
-        if (connection != null) try { connection.close(); } catch (JMSException ignored) {}
-        try { factory.close(); } catch (Exception ignored) {}
+        if (connection != null) try { 
+            connection.close(); 
+        } catch (JMSException ignored) {}
+
+        try { 
+            factory.close(); 
+        } catch (Exception ignored) {}
+        
         connection = null;
         session = null;
         consumer = null;
