@@ -233,7 +233,10 @@ public final class MappingNormalizer {
             // Дополнительный Set создаётся только при первом дубликате.
             if (warnedFields == null) warnedFields = new HashSet<>();
             if (warnedFields.add(logicalField)) {
-                log.warn("[NORMALIZE] duplicate mapping: field={} policy=FIRST", logicalField);
+                log.debug(
+                        "[NORMALIZE] duplicate mapping: field={} policy=FIRST", 
+                        logicalField
+                );
             }
         }
     }
