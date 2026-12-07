@@ -13,6 +13,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
+import java.util.Enumeration;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
 import javax.jms.BytesMessage;
@@ -32,6 +37,7 @@ import org.slf4j.LoggerFactory;
 /** RECEIVE and SEND are committed in one JMS transaction on one broker. */
 public final class ArtemisTransactionalBroker implements TransactionBroker {
     private static final Logger log = LoggerFactory.getLogger(ArtemisTransactionalBroker.class);
+    private static final String X_MSG_ID = "X_MsgId";
     private static final DateTimeFormatter TIME = DateTimeFormatter
             .ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
             .withZone(ZoneOffset.UTC);
@@ -172,6 +178,8 @@ public final class ArtemisTransactionalBroker implements TransactionBroker {
         boolean committed = false;
         try {
             String id = incoming.getJMSMessageID();
+            String requestMsgId = incoming.getStringProperty(X_MSG_ID);
+            logReceivedRequest(incoming, id, requestMsgId);
             MessageRecord record;
             try {
                 String payload = extractPayload(incoming);
@@ -242,9 +250,10 @@ public final class ArtemisTransactionalBroker implements TransactionBroker {
                 return null;
             }
 
+            TextMessage reply;
             try {
-                TextMessage reply = session.createTextMessage(response.reply().getShortJson());
-                reply.setJMSCorrelationID(response.reply().getJmsCorrelationId());
+                reply = session.createTextMessage(response.reply().getShortJson());
+                reply.setJMSCorrelationID(requestMsgId == null || requestMsgId.isBlank() ? id : requestMsgId);
                 if (xFrom != null) {
                     reply.setStringProperty(
                             "X_From", 
@@ -269,11 +278,59 @@ public final class ArtemisTransactionalBroker implements TransactionBroker {
 
             commit();
             committed = true;
+            logCommittedReply(id, reply);
             return response;
         } catch (Exception error) {
             if (!committed) rollback(error);
             throw error;
         }
+    }
+
+    private static void logReceivedRequest(Message request, String requestId, String requestMsgId) {
+        if (!log.isInfoEnabled()) return;
+        try {
+            log.info("Artemis request received: requestJMSMessageID={} X_MsgId.present={} X_MsgId={}",
+                    logValue(requestId), request.propertyExists(X_MSG_ID), logValue(requestMsgId));
+        } catch (JMSException | RuntimeException error) {
+            log.warn("Failed to log Artemis request metadata for request {}", logValue(requestId), error);
+        }
+    }
+
+    private static void logCommittedReply(String requestId, Message reply) {
+        if (!log.isInfoEnabled()) return;
+        try {
+            Map<String, Object> headers = new LinkedHashMap<>();
+            headers.put("JMSMessageID", logValue(reply.getJMSMessageID()));
+            headers.put("JMSCorrelationID", logValue(reply.getJMSCorrelationID()));
+            headers.put("JMSDestination", logValue(reply.getJMSDestination()));
+            headers.put("JMSReplyTo", logValue(reply.getJMSReplyTo()));
+            headers.put("JMSType", logValue(reply.getJMSType()));
+            headers.put("JMSDeliveryMode", reply.getJMSDeliveryMode());
+            headers.put("JMSPriority", reply.getJMSPriority());
+            headers.put("JMSTimestamp", reply.getJMSTimestamp());
+            headers.put("JMSDeliveryTime", reply.getJMSDeliveryTime());
+            headers.put("JMSExpiration", reply.getJMSExpiration());
+            headers.put("JMSRedelivered", reply.getJMSRedelivered());
+
+            Map<String, Object> properties = new TreeMap<>();
+            Enumeration<?> names = reply.getPropertyNames();
+            while (names.hasMoreElements()) {
+                String name = (String) names.nextElement();
+                properties.put(name, logValue(reply.getObjectProperty(name)));
+            }
+            log.info("Artemis reply committed: requestJMSMessageID={} headers={} properties={}",
+                    logValue(requestId), headers, properties);
+        } catch (JMSException | RuntimeException error) {
+            log.warn("Failed to log committed Artemis reply metadata for request {}", logValue(requestId), error);
+        }
+    }
+
+    private static Object logValue(Object value) {
+        if (value == null || value instanceof Number || value instanceof Boolean) return value;
+        if (value instanceof byte[] bytes) return Arrays.toString(bytes);
+        String text = value.toString().replace("\\", "\\\\").replace("\"", "\\\"")
+                .replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t");
+        return "\"" + text + "\"";
     }
 
     private String extractPayload(Message incoming) throws JMSException {
