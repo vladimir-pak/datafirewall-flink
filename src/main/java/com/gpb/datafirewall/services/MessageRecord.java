@@ -69,14 +69,28 @@ public final class MessageRecord implements Serializable {
             String payload,
             Long createdDttm, 
             Long readedDttm) {
+        return fromJms(
+                jmsMessageId, 
+                payload, 
+                createdDttm, 
+                readedDttm, 
+                null
+        );
+    }
 
+    public static MessageRecord fromJms(
+            String jmsMessageId,
+            String payload,
+            Long createdDttm,
+            Long readedDttm,
+            Map<String, Object> headers) {
         return new MessageRecord(
                 null, 
                 jmsMessageId, 
                 payload, 
                 createdDttm, 
                 readedDttm, 
-                null
+                headers
         );
     }
 

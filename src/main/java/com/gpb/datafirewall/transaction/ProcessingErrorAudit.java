@@ -17,6 +17,7 @@ public final class ProcessingErrorAudit {
 
     public static ProcessingResult create(MessageRecord record, Exception failure) throws Exception {
         ObjectNode query = readQuery(record.payload);
+        if (record.headers != null) query.set("headers", MAPPER.valueToTree(record.headers));
         Throwable cause = rootCause(failure);
         ObjectNode error = MAPPER.createObjectNode();
         error.put("type", cause.getClass().getSimpleName());

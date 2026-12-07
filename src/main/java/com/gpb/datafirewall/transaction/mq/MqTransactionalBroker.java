@@ -4,6 +4,7 @@ package com.gpb.datafirewall.transaction.mq;
 import com.gpb.datafirewall.audit.AuditConfig;
 import com.gpb.datafirewall.dto.ProcessingResult;
 import com.gpb.datafirewall.services.MessageRecord;
+import com.gpb.datafirewall.transaction.BrokerAuditHeaders;
 import com.gpb.datafirewall.transaction.BrokerConnectionAudit;
 import com.gpb.datafirewall.transaction.ProcessingErrorAudit;
 import com.gpb.datafirewall.transaction.TransactionBroker;
@@ -22,10 +23,8 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
@@ -258,20 +257,7 @@ public final class MqTransactionalBroker implements TransactionBroker {
             Enumeration<?> names = message.getPropertyNames("%");
             while (names.hasMoreElements()) {
                 String name = String.valueOf(names.nextElement());
-                Object value = message.getObjectProperty(name);
-                if (value == null) continue;
-                String lowercase = name.toLowerCase(Locale.ROOT);
-                if (lowercase.contains("password") || lowercase.contains("authorization")
-                        || lowercase.contains("token") || lowercase.contains("secret")
-                        || lowercase.contains("credential")) {
-                    headers.put(name, "***");
-                } else if (value instanceof byte[] bytes) {
-                    headers.put(name, Base64.getEncoder().encodeToString(bytes));
-                } else if (value instanceof String || value instanceof Number || value instanceof Boolean) {
-                    headers.put(name, value);
-                } else {
-                    headers.put(name, value.toString());
-                }
+                BrokerAuditHeaders.putProperty(headers, name, message.getObjectProperty(name));
             }
         } catch (Exception error) {
             log.warn("Unable to read MQ properties", error);

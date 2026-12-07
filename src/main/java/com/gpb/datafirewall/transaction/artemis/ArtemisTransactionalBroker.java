@@ -4,6 +4,7 @@ package com.gpb.datafirewall.transaction.artemis;
 import com.gpb.datafirewall.audit.AuditConfig;
 import com.gpb.datafirewall.dto.ProcessingResult;
 import com.gpb.datafirewall.services.MessageRecord;
+import com.gpb.datafirewall.transaction.BrokerAuditHeaders;
 import com.gpb.datafirewall.transaction.BrokerConnectionAudit;
 import com.gpb.datafirewall.transaction.ProcessingErrorAudit;
 import com.gpb.datafirewall.transaction.TransactionBroker;
@@ -13,11 +14,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.util.Arrays;
+import java.util.Base64;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.TreeMap;
+import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
 import javax.jms.BytesMessage;
@@ -179,13 +180,13 @@ public final class ArtemisTransactionalBroker implements TransactionBroker {
         try {
             String id = incoming.getJMSMessageID();
             String requestMsgId = incoming.getStringProperty(X_MSG_ID);
-            logReceivedRequest(incoming, id, requestMsgId);
+
             MessageRecord record;
             try {
                 String payload = extractPayload(incoming);
                 long timestamp = incoming.getJMSTimestamp();
-                record = MessageRecord.fromJms(id, payload,
-                        timestamp > 0 ? timestamp : null, Instant.now().toEpochMilli());
+                record = MessageRecord.fromJms(id, payload, timestamp > 0 ? timestamp : null,
+                        Instant.now().toEpochMilli(), readRequestHeaders(incoming, id, timestamp));
             } catch (JMSException brokerFailure) {
                 throw brokerFailure;
             } catch (Exception decodeFailure) {
@@ -278,7 +279,7 @@ public final class ArtemisTransactionalBroker implements TransactionBroker {
 
             commit();
             committed = true;
-            logCommittedReply(id, reply);
+
             return response;
         } catch (Exception error) {
             if (!committed) rollback(error);
@@ -286,51 +287,68 @@ public final class ArtemisTransactionalBroker implements TransactionBroker {
         }
     }
 
-    private static void logReceivedRequest(Message request, String requestId, String requestMsgId) {
-        if (!log.isInfoEnabled()) return;
+    private static Map<String, Object> readRequestHeaders(
+            Message request, 
+            String id, 
+            long timestamp) {
+        Map<String, Object> headers = new LinkedHashMap<>();
         try {
-            log.info("Artemis request received: requestJMSMessageID={} X_MsgId.present={} X_MsgId={}",
-                    logValue(requestId), request.propertyExists(X_MSG_ID), logValue(requestMsgId));
+            readStandardHeaders(request, id, timestamp, headers);
         } catch (JMSException | RuntimeException error) {
-            log.warn("Failed to log Artemis request metadata for request {}", logValue(requestId), error);
+            log.warn(
+                    "Unable to read all Artemis JMS headers for request {}", 
+                    id, 
+                    error
+            );
         }
-    }
-
-    private static void logCommittedReply(String requestId, Message reply) {
-        if (!log.isInfoEnabled()) return;
         try {
-            Map<String, Object> headers = new LinkedHashMap<>();
-            headers.put("JMSMessageID", logValue(reply.getJMSMessageID()));
-            headers.put("JMSCorrelationID", logValue(reply.getJMSCorrelationID()));
-            headers.put("JMSDestination", logValue(reply.getJMSDestination()));
-            headers.put("JMSReplyTo", logValue(reply.getJMSReplyTo()));
-            headers.put("JMSType", logValue(reply.getJMSType()));
-            headers.put("JMSDeliveryMode", reply.getJMSDeliveryMode());
-            headers.put("JMSPriority", reply.getJMSPriority());
-            headers.put("JMSTimestamp", reply.getJMSTimestamp());
-            headers.put("JMSDeliveryTime", reply.getJMSDeliveryTime());
-            headers.put("JMSExpiration", reply.getJMSExpiration());
-            headers.put("JMSRedelivered", reply.getJMSRedelivered());
-
-            Map<String, Object> properties = new TreeMap<>();
-            Enumeration<?> names = reply.getPropertyNames();
+            Enumeration<?> names = request.getPropertyNames();
             while (names.hasMoreElements()) {
                 String name = (String) names.nextElement();
-                properties.put(name, logValue(reply.getObjectProperty(name)));
+                if (headers.containsKey(name)) continue;
+                try {
+                    BrokerAuditHeaders.putProperty(
+                            headers, 
+                            name, 
+                            request.getObjectProperty(name)
+                    );
+                } catch (JMSException | RuntimeException error) {
+                    log.warn(
+                            "Unable to read Artemis property {} for request {}", 
+                            name, 
+                            id, 
+                            error
+                    );
+                }
             }
-            log.info("Artemis reply committed: requestJMSMessageID={} headers={} properties={}",
-                    logValue(requestId), headers, properties);
         } catch (JMSException | RuntimeException error) {
-            log.warn("Failed to log committed Artemis reply metadata for request {}", logValue(requestId), error);
+            log.warn(
+                    "Unable to enumerate Artemis properties for request {}", 
+                    id, 
+                    error
+            );
         }
+        return headers;
     }
 
-    private static Object logValue(Object value) {
-        if (value == null || value instanceof Number || value instanceof Boolean) return value;
-        if (value instanceof byte[] bytes) return Arrays.toString(bytes);
-        String text = value.toString().replace("\\", "\\\\").replace("\"", "\\\"")
-                .replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t");
-        return "\"" + text + "\"";
+    private static void readStandardHeaders(
+            Message message, 
+            String id, 
+            long timestamp,
+            Map<String, Object> headers) throws JMSException {
+        headers.put("JMSMessageID", id);
+        headers.put("JMSTimestamp", timestamp);
+        headers.put("JMSDestination", Objects.toString(message.getJMSDestination(), null));
+        headers.put("JMSReplyTo", Objects.toString(message.getJMSReplyTo(), null));
+        headers.put("JMSType", message.getJMSType());
+        headers.put("JMSDeliveryMode", message.getJMSDeliveryMode());
+        headers.put("JMSPriority", message.getJMSPriority());
+        headers.put("JMSDeliveryTime", message.getJMSDeliveryTime());
+        headers.put("JMSExpiration", message.getJMSExpiration());
+        headers.put("JMSRedelivered", message.getJMSRedelivered());
+        byte[] binaryId = message.getJMSCorrelationIDAsBytes();
+        headers.put("JMSCorrelationID", binaryId == null ? message.getJMSCorrelationID()
+                : Base64.getEncoder().encodeToString(binaryId));
     }
 
     private String extractPayload(Message incoming) throws JMSException {
